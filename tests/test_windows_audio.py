@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 import struct
 import sys
+import threading
 import wave
 
 import windows_audio
@@ -76,4 +77,28 @@ def test_playback_does_not_skip_pcm_frames(monkeypatch, tmp_path):
     samples = list(range(2400))
     write_wav(source, samples)
     windows_audio.play(str(source), None, 0, SimpleNamespace(ready=lambda *args: True))
+    assert captured == struct.pack("<2400h", *samples)
+
+
+def test_pause_drains_then_resumes_without_skipping(monkeypatch, tmp_path):
+    commands = windows_audio.Commands.__new__(windows_audio.Commands)
+    commands.stop, commands.pause = threading.Event(), threading.Event()
+    captured, transitions = bytearray(), []
+    class PausingStream(Stream):
+        def write(self, data):
+            if not self.sink:
+                commands.pause.set()
+            super().write(data)
+        def stop(self):
+            transitions.append("pause")
+            threading.Timer(0.02, commands.pause.clear).start()
+        def start(self):
+            transitions.append("resume")
+    fake_audio(monkeypatch, captured)
+    sys.modules["sounddevice"].RawOutputStream = lambda **kwargs: PausingStream(captured, **kwargs)
+    source = tmp_path / "speech.wav"
+    samples = list(range(2400))
+    write_wav(source, samples)
+    windows_audio.play(str(source), None, 0, commands)
+    assert transitions == ["pause", "resume"]
     assert captured == struct.pack("<2400h", *samples)

@@ -815,8 +815,17 @@ def normalize_language_family(language: str) -> str:
 
 
 def piper_model_family(path_str: str) -> str:
-    match = re.search(r"(?:^|[/_\\-])([a-z]{2})(?:[_\\-]|$)", path_str.lower())
-    return match.group(1) if match else ""
+    # A parent directory such as "text-to-speech" or Windows user "Ed" is
+    # not a voice's language. Prefer the actual model name, then locale folders.
+    parts = re.split(r"[/\\]", path_str.lower())
+    match = re.match(r"([a-z]{2})(?:[_-]|$)", Path(parts[-1]).stem)
+    if match:
+        return match.group(1)
+    for part in reversed(parts[:-1]):
+        match = re.fullmatch(r"([a-z]{2})[_-][a-z]{2}", part)
+        if match:
+            return match.group(1)
+    return ""
 
 
 def choose_piper_model_for_language(model_paths: list[str], language: str) -> str:
@@ -1019,7 +1028,10 @@ HEBREW_PIPER_ENTRY: dict[str, Any] = {
 def _voice_entry_installed(entry: dict[str, Any]) -> bool:
     paths = [entry["onnx"], entry["json"]]
     paths.extend(str(item["path"]) for item in entry.get("extra_files", []) if isinstance(item, dict))
-    return all((PIPER_DOWNLOAD_DIR / path).exists() for path in paths)
+    roots = [PIPER_DOWNLOAD_DIR]
+    if desktop.WINDOWS:
+        roots.append(desktop.ASSETS / "bundled/piper_voices")
+    return any(all((root / path).exists() for path in paths) for root in roots)
 
 
 def list_voice_catalog(locales: set[str] | None = None) -> list[dict[str, Any]]:

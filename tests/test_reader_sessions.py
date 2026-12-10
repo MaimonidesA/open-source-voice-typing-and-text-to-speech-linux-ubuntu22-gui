@@ -223,6 +223,15 @@ def _voice_model() -> str:
     return ""
 
 
+@pytest.mark.parametrize("model,family", [
+    ("/home/user/text-to-speech/piper_voices/en/en_GB/alba/medium/en_GB-alba-medium.onnx", "en"),
+    (r"C:\Users\Ed\Voice Studio\fr_FR-upmc-medium.onnx", "fr"),
+    ("/voices/he_IL/renamed-model.onnx", "he"),
+])
+def test_voice_language_comes_from_model_not_installation_path(model, family):
+    assert vr.piper_model_family(model) == family
+
+
 @pytest.mark.skipif(not _voice_model(), reason="no Piper voice in piper_voices/")
 @pytest.mark.parametrize("gpu", [False, True])
 def test_real_piper_synthesis(make, gpu):

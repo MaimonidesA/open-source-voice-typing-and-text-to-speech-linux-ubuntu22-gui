@@ -41,6 +41,10 @@ def main(argv=None):
     if argv[:1] == ["--audio-worker"]:
         from windows_audio import worker_main
         return worker_main(argv[1:])
+    if argv == ["--audio-devices"]:
+        from windows_audio import devices
+        print(json.dumps({kind: devices(kind) for kind in ("input", "output")}))
+        return 0
     if not desktop.WINDOWS:
         raise RuntimeError("Use voice_studio.py on Linux")
     configure()
@@ -62,9 +66,17 @@ def main(argv=None):
     subprocess.Popen = QuietProcess
     try:
         import voice_studio
-        if argv == ["--smoke-test"]:
+        if argv[:1] == ["--smoke-test"]:
             # Actual packaged imports/Tk/IPC checked on a Windows runner; no mic.
             app = voice_studio.StudioApp(register_hotkeys=False)
+            if len(argv) > 1:
+                text, error = app.recorder._transcribe_audio_whisper(Path(argv[1]))
+                assert not error and "country" in text.lower(), (text, error)
+            import voice_reading
+            session = voice_reading.ReadingSession(session_id=1, settings=app.reader._resolve_speech_settings(None))
+            wav, duration, error, _ = app.reader._synthesize_passage(session, "Voice Studio is ready.")
+            assert not error and duration > 0.5, (duration, error)
+            Path(wav).unlink()
             app.root.after(500, app.quit)
             app.run()
             (desktop.STATE / "smoke-test.ok").write_text("ok")
@@ -73,7 +85,7 @@ def main(argv=None):
     except Exception:
         import traceback
         traceback.print_exc()
-        if argv != ["--smoke-test"]:
+        if argv[:1] != ["--smoke-test"]:
             import tkinter.messagebox
             tkinter.messagebox.showerror("Voice Studio", f"Startup failed. Details: {desktop.STATE / 'studio.log'}")
         return 1
