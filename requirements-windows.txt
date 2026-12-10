@@ -1,0 +1,5 @@
+# Only the native Windows audio adapter needs pip dependencies.
+# Python 3.11 supplies Tk, wave, audioop and the other shared runtime modules.
+sounddevice==0.5.3
+cffi==1.17.1
+pycparser==2.22

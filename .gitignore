@@ -10,3 +10,8 @@ piper_runtime/
 piper_voices/
 
 .DS_Store
+
+build/
+dist/
+.pytest_cache/
+.venv/

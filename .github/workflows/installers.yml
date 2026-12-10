@@ -1,0 +1,58 @@
+name: Installers
+on:
+  workflow_dispatch:
+  push:
+    branches: [voice-studio]
+    paths:
+      - '**.py'
+      - 'packaging/**'
+      - 'requirements-windows.txt'
+      - '.github/workflows/installers.yml'
+permissions:
+  contents: read
+concurrency:
+  group: installers-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  linux:
+    strategy:
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: sudo apt-get update && sudo apt-get install -y xvfb sox python3-tk
+      - run: ./install.sh --no-autotype --piper --model base
+      - run: /usr/bin/python3 voice_typing.py doctor
+      - run: python -m pip install pytest
+      - run: xvfb-run -a python -m pytest tests -q
+      - run: ./install.sh --dry-run --piper --autostart
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          architecture: x64
+      - run: python -m pip install -r requirements-windows.txt pyinstaller==6.16.0 pytest
+      - run: python -m pytest tests/test_desktop_runtime.py tests/test_windows_audio.py tests/test_windows_desktop.py tests/test_install_assets.py -q
+      - uses: actions/cache@v4
+        with:
+          path: build/windows-assets
+          key: windows-speech-assets-${{ hashFiles('scripts/download_assets.py') }}
+      - run: python scripts/download_assets.py build/windows-assets
+      - run: python -m PyInstaller --noconfirm packaging/windows.spec
+      - name: Test packaged application and bundled speech engines
+        run: python scripts/check_windows_bundle.py
+      - name: Build installer
+        run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" packaging/windows.iss'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoiceStudio-Setup-windows-x64
+          path: dist/VoiceStudio-Setup-windows-x64.exe
+          if-no-files-found: error
+          retention-days: 30
