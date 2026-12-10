@@ -113,7 +113,8 @@ class Installer:
 
     def install(self):
         self.run("sudo", "apt-get", "update")
-        self.run("sudo", "apt-get", "install", "-y", *PACKAGES)
+        packages = [name for name in PACKAGES if name != "pkg-config" or not shutil.which("pkg-config")]
+        self.run("sudo", "apt-get", "install", "--no-remove", "-y", *packages)
         self.clone("https://github.com/ggml-org/whisper.cpp.git", WHISPER_VERSION, self.whisper)
         options = [f"-DGGML_CUDA={'ON' if self.args.cuda else 'OFF'}", "-DWHISPER_BUILD_TESTS=OFF"]
         if self.args.cuda:

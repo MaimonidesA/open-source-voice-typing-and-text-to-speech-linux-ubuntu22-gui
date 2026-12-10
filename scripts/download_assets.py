@@ -26,11 +26,12 @@ PIPER_SHA256 = {
     "windows_amd64.zip": "f3c58906402b24f3a96d92145f58acba6d86c9b5db896d207f78dc80811efcea",
 }
 VOICE = "en/en_GB/alba/medium/en_GB-alba-medium.onnx"
-VOICE_BASE = "https://huggingface.co/rhasspy/piper-voices/resolve/main"
+VOICE_REVISION = "3aa81dc90fa03bbac332095ba85e1f705d495d13"
+VOICE_BASE = f"https://huggingface.co/rhasspy/piper-voices/resolve/{VOICE_REVISION}"
 VOICE_FILES = {
-    VOICE: "c07f313752bb3aba8061041666251654",
-    VOICE + ".json": "dbb6f2ede31082710665221417906e13",
-    "en/en_GB/alba/medium/MODEL_CARD": "d5a8716acb311b20e0f28710d0fcc982",
+    VOICE: "1f9da809b6da1ef4190bb5dd6cce4f4af803274539e9cf9e0693085150bac3d7",
+    VOICE + ".json": "ed4b1f015a8aae5eb26d4bdeed7b712c660f5698a0dd954aa6df9c8be60b900b",
+    "en/en_GB/alba/medium/MODEL_CARD": "0190e1016a03c46c23f8e920f395a83fc82705ed1b49ba1ded185d7d8357dd6a",
 }
 
 
@@ -90,9 +91,9 @@ def piper(destination, windows=False):
 def voices(destination):
     destination = Path(destination)
     download(f"{VOICE_BASE}/voices.json", destination / "index/voices.json")
-    json.loads((destination / "index/voices.json").read_text())
+    json.loads((destination / "index/voices.json").read_text(encoding="utf-8"))
     for relative, checksum in VOICE_FILES.items():
-        download(f"{VOICE_BASE}/{relative}", destination / relative, checksum, "md5")
+        download(f"{VOICE_BASE}/{relative}", destination / relative, checksum)
 
 
 def windows_bundle(destination):

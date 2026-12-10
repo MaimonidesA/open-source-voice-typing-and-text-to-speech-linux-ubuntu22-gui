@@ -8,6 +8,8 @@ import wave
 
 bundle = Path("dist/VoiceStudio").resolve()
 assets = bundle / "_internal/bundled"
+for engine in ("piper", "whisper"):
+    assert (assets / engine / "msvcp140.dll").exists(), "MSVC runtime must be bundled for a clean Windows PC"
 with tempfile.TemporaryDirectory(prefix="voice-studio-check-") as temporary:
     temporary = Path(temporary)
     sample = temporary / "jfk.wav"
