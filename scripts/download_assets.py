@@ -26,12 +26,14 @@ PIPER_SHA256 = {
     "windows_amd64.zip": "f3c58906402b24f3a96d92145f58acba6d86c9b5db896d207f78dc80811efcea",
 }
 VOICE = "en/en_GB/alba/medium/en_GB-alba-medium.onnx"
-VOICE_REVISION = "3aa81dc90fa03bbac332095ba85e1f705d495d13"
+# v1.0.0 catalog: main now contains multi-codepoint phonemes that the legacy
+# CLI cannot load. Keep the runtime and its model format matched.
+VOICE_REVISION = "375a0fe641dea077c2a47b4e9a056d6da521eed3"
 VOICE_BASE = f"https://huggingface.co/rhasspy/piper-voices/resolve/{VOICE_REVISION}"
 VOICE_FILES = {
-    VOICE: "1f9da809b6da1ef4190bb5dd6cce4f4af803274539e9cf9e0693085150bac3d7",
-    VOICE + ".json": "ed4b1f015a8aae5eb26d4bdeed7b712c660f5698a0dd954aa6df9c8be60b900b",
-    "en/en_GB/alba/medium/MODEL_CARD": "0190e1016a03c46c23f8e920f395a83fc82705ed1b49ba1ded185d7d8357dd6a",
+    VOICE: "401369c4a81d09fdd86c32c5c864440811dbdcc66466cde2d64f7133a66ad03b",
+    VOICE + ".json": "aa965a2f02ecced632c2694e1fc72bbff6d65f265fab567ca945918c73dd89f4",
+    "en/en_GB/alba/medium/MODEL_CARD": "fa166b1779404c470b0b6b4ba0238bc4a35bf89d2cd130c6788f697188b737d6",
 }
 
 

@@ -10,6 +10,9 @@ on:
       - '.github/workflows/installers.yml'
 permissions:
   contents: read
+concurrency:
+  group: installers-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   linux:
     runs-on: ubuntu-22.04

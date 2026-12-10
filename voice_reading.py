@@ -980,7 +980,9 @@ def choose_preferred_piper_model(model_paths: list[str]) -> str:
     return model_paths[0]
 
 
-PIPER_VOICES_BASE_URL = "https://huggingface.co/rhasspy/piper-voices/resolve/main"
+# Match the catalog/runtime installed by scripts/download_assets.py. The main
+# branch uses a newer phoneme format unsupported by the legacy Piper CLI.
+PIPER_VOICES_BASE_URL = "https://huggingface.co/rhasspy/piper-voices/resolve/375a0fe641dea077c2a47b4e9a056d6da521eed3"
 PIPER_VOICES_INDEX = (desktop.ASSETS / "bundled" if desktop.WINDOWS else SCRIPT_DIR) / "piper_voices" / "index" / "voices.json"
 PIPER_DOWNLOAD_DIR = (desktop.DATA if desktop.WINDOWS else SCRIPT_DIR) / "piper_voices"
 

@@ -17,7 +17,7 @@ from download_assets import WHISPER_VERSION, MODEL_SHA1, VOICE, model, piper, vo
 
 PACKAGES = """sox libsox-fmt-all libasound2-plugins alsa-utils pulseaudio-utils
 wl-clipboard xclip libnotify-bin python3-tk python3-pyatspi
-speech-dispatcher speech-dispatcher-espeak-ng espeak-ng
+speech-dispatcher speech-dispatcher-espeak-ng speech-dispatcher-audio-plugins espeak-ng
 curl git ca-certificates cmake build-essential pkg-config scdoc
 desktop-file-utils x11-xserver-utils""".split()
 INPUT_GROUP = "voice-typing-input"
@@ -114,7 +114,7 @@ class Installer:
     def install(self):
         self.run("sudo", "apt-get", "update")
         packages = [name for name in PACKAGES if name != "pkg-config" or not shutil.which("pkg-config")]
-        self.run("sudo", "apt-get", "install", "--no-remove", "-y", *packages)
+        self.run("sudo", "apt-get", "install", "--no-remove", "--no-install-recommends", "-y", *packages)
         self.clone("https://github.com/ggml-org/whisper.cpp.git", WHISPER_VERSION, self.whisper)
         options = [f"-DGGML_CUDA={'ON' if self.args.cuda else 'OFF'}", "-DWHISPER_BUILD_TESTS=OFF"]
         if self.args.cuda:
