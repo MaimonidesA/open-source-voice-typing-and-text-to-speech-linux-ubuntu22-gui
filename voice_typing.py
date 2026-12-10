@@ -519,7 +519,10 @@ def analyze_audio_quality(path: Path) -> tuple[str, str]:
     if rms_db is None or peak_db is None:
         return "", ""
     detail = f"RMS {rms_db:.0f} dB, peak {peak_db:.0f} dB"
-    if rms_db < -60:
+    # Average volume cannot distinguish quiet speech (or speech separated by
+    # long pauses) from silence. Only reject digital silence; any finite peak
+    # must reach the transcriber, just as it does through Retry Last Audio.
+    if peak_db == float("-inf"):
         return "silent", detail
     if peak_db > -1.0:
         return "clipping", detail

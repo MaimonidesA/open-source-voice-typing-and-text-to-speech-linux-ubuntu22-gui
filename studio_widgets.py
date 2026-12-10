@@ -1,9 +1,7 @@
 """Theme and small widgets for Voice Studio.
 
-Plain Tk on Xwayland on purpose: the window can be a "utility" window that
-never takes keyboard focus when it appears, which dictation delivery relies
-on, and the recording badge can be an override-redirect window that floats
-above everything without ever being focused.
+The main window is a normal desktop window. Recording and reader popups use
+override-redirect windows to float above other apps without taking focus.
 """
 
 from __future__ import annotations

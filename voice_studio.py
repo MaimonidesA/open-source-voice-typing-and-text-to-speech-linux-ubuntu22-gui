@@ -29,6 +29,7 @@ from tkinter import messagebox, ttk
 
 import voice_reading as vr
 import voice_typing as vt
+from reader_subtitles import ReaderSubtitlePopup
 from studio_widgets import (
     ACCENT,
     ACCENT_SOFT,
@@ -658,6 +659,7 @@ class ReaderPanel:
         self._passages: dict[int, dict[str, Any]] = {}
         self._order: list[int] = []
         self._playing: int | None = None
+        self._subtitle_word = 0
         self._next_pid = 1
         self._first_passage = True
         self._limit_mark: str | None = None
@@ -1091,8 +1093,9 @@ class ReaderPanel:
     def on_passage(self, pid: int, word_index: int, word_total: int) -> None:
         doc = self._doc
         info = self._passages.get(pid)
-        if doc is None or info is None:
+        if doc is None or info is None or self.reader.active_session_id() != self._sid:
             return
+        self._subtitle_word = word_index
         if pid != self._playing:
             self._playing = pid
             doc.mark_set("vr_resume", info["start"])
@@ -1119,6 +1122,14 @@ class ReaderPanel:
         if time.monotonic() - self._last_view_at > 4.0:
             doc.see(end)
             doc.see(start)
+
+    def subtitle_passage(self, session_id: int) -> tuple[str, int]:
+        # Passage IDs increase across sessions. Ignore old callbacks after a
+        # stop/restart, and show a preparation message until playback begins.
+        if session_id != self._sid:
+            return "", 0
+        info = self._passages.get(self._playing)
+        return (info["raw"], self._subtitle_word) if info else ("", 0)
 
     def _prune_played(self, playing: int) -> None:
         doc = self._doc
@@ -1444,12 +1455,11 @@ class SettingsPanel:
         form_row(section, 3, "Keep the voice loaded", keep, fonts, "A loaded voice starts reading instantly but holds GPU memory.")
 
         # Window & indicator ----------------------------------------------------------------
-        section = self._section(body, "Window and recording badge")
+        section = self._section(body, "Window and popups", "Hotkeys keep this window in place. Use the taskbar or Voice Studio launcher to bring it back.")
         rows = [
             (self.tc, "indicator_enabled", True, "Show a recording badge on screen", "A small floating mic while recording; click it to stop. It never takes keyboard focus."),
             (self.tc, "indicator_show_result", True, "Show where the text went", "The badge briefly says Pasted or Copied after each take."),
-            (self.tc, "show_panel_on_hotkey_start", True, "Open this window when dictation starts", ""),
-            (self.rc, "show_panel_on_hotkey", True, "Open this window when the read hotkey is used", ""),
+            (self.rc, "reader_subtitles_enabled", True, "Show reader subtitles on screen", "The current sentence with Pause / Resume and Stop. Uses the Reader word-highlighting setting."),
             (self.tc, "window_always_on_top", False, "Keep this window above others", ""),
         ]
         for index, (cfg, key, default, title, hint) in enumerate(rows):
@@ -1465,12 +1475,12 @@ class SettingsPanel:
             padx=10,
             pady=3,
         )
-        form_row(section, 5, "Badge position", self.position_segment, fonts)
+        form_row(section, len(rows), "Popup position", self.position_segment, fonts)
         self.position_segment.grid_configure(sticky="w")
         self.opacity_var = tk.DoubleVar(value=float(self.tc.get("window_opacity", 0.95)))
         opacity = ttk.Scale(section, from_=0.6, to=1.0, variable=self.opacity_var, orient="horizontal")
         opacity.bind("<ButtonRelease-1>", lambda _e: self._set_window_option(self.tc, "window_opacity", round(float(self.opacity_var.get()), 2)))
-        form_row(section, 6, "Window opacity", opacity, fonts)
+        form_row(section, len(rows) + 1, "Window opacity", opacity, fonts)
 
         # Hotkeys & files ----------------------------------------------------------------
         section = self._section(body, "Hotkeys", "Set in GNOME Settings → Keyboard → Custom Shortcuts.")
@@ -1770,13 +1780,13 @@ class StudioApp:
         geometry = str(self.typing_config.get("studio_geometry", "")).strip()
         self.root.geometry(geometry if re.fullmatch(r"\d+x\d+[+-]\d+[+-]\d+", geometry) else "880x680")
         self.root.minsize(620, 480)
-        if not bool(self.typing_config.get("studio_normal_window", False)):
-            # A utility window is not focused when it appears, so showing it on
-            # a hotkey never takes the keyboard from the text box being dictated into.
-            try:
-                self.root.attributes("-type", "utility")
-            except tk.TclError:
-                pass
+        # A regular window belongs in Activities, Alt+Tab and the taskbar and
+        # has the window manager's usual minimize/maximize controls. Hotkeys
+        # use the separate recording badge instead of mapping this window.
+        try:
+            self.root.attributes("-type", "normal")
+        except tk.TclError:
+            pass
         self.root.wm_focusmodel("passive")
         self.fonts = Fonts(self.root)
         apply_theme(self.root, self.fonts)
@@ -1817,6 +1827,7 @@ class StudioApp:
 
         self._build()
         self.badge = RecordingBadge(self)
+        self.reader_subtitles = ReaderSubtitlePopup(self, primary_monitor_geometry)
         self.root.protocol("WM_DELETE_WINDOW", self.hide)
         self.apply_presentation()
         self.typing_ipc.start()
@@ -1909,25 +1920,18 @@ class StudioApp:
         was_visible = self._visible()
         if tab and (active or not was_visible or tab == "reader"):
             self.select_tab(tab)
-        if was_visible and not active:
-            # Re-showing a visible window can steal focus in some window managers.
-            self.apply_presentation()
-            if tab == "dictation":
-                self._schedule_focus_restore()
+        if not active:
+            # Mapping a normal window can steal focus on Wayland, where we
+            # cannot reliably return focus to the dictation target. Respect
+            # minimization/closing too: only an explicit open brings it back.
             return
+        # GNOME/Xwayland can minimize without unmapping the X window, leaving
+        # Tk's state as "normal". Deiconify alone then does nothing. Explicit
+        # opens must remap the window so the launcher also restores it.
+        self.root.withdraw()
         self.root.deiconify()
         self.apply_presentation()
-        if active:
-            self.root.lift()
-        elif tab == "dictation":
-            target = self.recorder._focus_target or self.recorder._focus_target_at_start
-            if target is not None and target.source_pid not in (None, os.getpid()):
-                vt.activate_window_by_pid(target.source_pid)
-            self._schedule_focus_restore()
-
-    def _schedule_focus_restore(self) -> None:
-        for delay in (80, 220, 500, 900):
-            self.root.after(delay, lambda: self.recorder.restore_last_external_focus(max_age_seconds=1.0))
+        self.root.lift()
 
     def hide(self) -> None:
         self._save_geometry()
@@ -1980,6 +1984,7 @@ class StudioApp:
         self.dictation.tick(self._level, self._phase)
         self.badge.tick(self._level, self._phase)
         self.reader_panel.tick()
+        self.reader_subtitles.sync()
         self._update_chip()
 
     def _drain_events(self) -> None:

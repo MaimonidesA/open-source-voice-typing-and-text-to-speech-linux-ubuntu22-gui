@@ -96,6 +96,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "highlight_words_enabled": False,
     "highlight_sentences_enabled": True,
     "highlight_passage_enabled": True,
+    "reader_subtitles_enabled": True,
     # Seconds between starting the audio player and hearing it.
     "highlight_delay_seconds": 0.06,
     "piper_keep_warm_seconds": PIPER_KEEP_WARM_SECONDS_DEFAULT,
