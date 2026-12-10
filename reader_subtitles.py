@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 import tkinter as tk
+import desktop_runtime as desktop
 from typing import Any, Callable
 
 from studio_widgets import FlatButton, MUTED, READ, SURFACE, SURFACE_3, TEXT, WORD_BG, label
@@ -48,6 +49,9 @@ class ReaderSubtitlePopup:
             highlightthickness=0, cursor="arrow", takefocus=False, exportselection=False,
         )
         self.caption.pack(fill="both", expand=True, pady=(0, 12))
+        if desktop.WINDOWS:
+            from windows_desktop import passive_popup
+            passive_popup(self.win)
         self.caption.tag_configure("sentence", justify="center")
         self.caption.tag_configure("word", font=(app.fonts.family, 18, "bold"),
                                    foreground="#ffffff", background=WORD_BG)

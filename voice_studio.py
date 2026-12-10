@@ -29,6 +29,7 @@ from tkinter import messagebox, ttk
 
 import voice_reading as vr
 import voice_typing as vt
+import desktop_runtime as desktop
 from reader_subtitles import ReaderSubtitlePopup
 from studio_widgets import (
     ACCENT,
@@ -215,6 +216,9 @@ class RecordingBadge:
             cursor="hand2",
         )
         self.canvas.pack()
+        if desktop.WINDOWS:
+            from windows_desktop import passive_popup
+            passive_popup(self.win)
         self.canvas.bind("<ButtonRelease-1>", self._on_click)
         self.state = "hidden"
         self.started_at = 0.0
@@ -1639,6 +1643,9 @@ class SettingsPanel:
     def _refresh_mics(self) -> None:
         saved = str(self.tc.get("audio_input_device", "")).strip()
         self._mic_map = {"System default": ""}
+        if desktop.WINDOWS:
+            from windows_audio import devices
+            self._mic_map.update({description: name for name, description in devices("input")})
         name = ""
         for line in vt._command_lines(["pactl", "list", "sources"]):
             line = line.strip()
@@ -1673,7 +1680,9 @@ class SettingsPanel:
         self.speaker_var.set(next((k for k, v in self._speaker_map.items() if v == saved), "System default"))
 
     def _open_path(self, path: Path) -> None:
-        if shutil.which("xdg-open"):
+        if desktop.WINDOWS:
+            os.startfile(path)
+        elif shutil.which("xdg-open"):
             subprocess.Popen(["xdg-open", str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
     def _open_voice_downloader(self) -> None:
@@ -1771,6 +1780,7 @@ class StudioApp:
         translate_on_launch: bool = False,
         focus_hint: dict[str, Any] | None = None,
         start_tab: str | None = None,
+        register_hotkeys: bool = True,
     ) -> None:
         self.root = tk.Tk(className="VoiceStudio")
         self.root.withdraw()
@@ -1832,6 +1842,14 @@ class StudioApp:
         self.apply_presentation()
         self.typing_ipc.start()
         self.reading_ipc.start()
+        self.windows_hotkeys = None
+        if desktop.WINDOWS and register_hotkeys:
+            from windows_desktop import WindowsHotkeys
+            self.windows_hotkeys = WindowsHotkeys(
+                self._windows_hotkey,
+                lambda message: self.events.put(("shortcut_error", message, None)),
+            )
+            self.windows_hotkeys.start()
         threading.Thread(target=self._load_hotkeys, daemon=True).start()
         self._tick()
 
@@ -1945,6 +1963,8 @@ class StudioApp:
             pass
 
     def quit(self) -> None:
+        if self.windows_hotkeys:
+            self.windows_hotkeys.stop()
         self._save_geometry()
         if self.recorder.is_recording():
             self.recorder.stop_recording(reason="gui_closed")
@@ -1955,7 +1975,19 @@ class StudioApp:
         self.root.destroy()
 
     def _load_hotkeys(self) -> None:
-        self.events.put(("hotkeys", read_custom_hotkeys(), None))
+        bindings = read_custom_hotkeys()
+        if desktop.WINDOWS:
+            bindings = {"voice-toggle": "Ctrl+Alt+Space", "voice-read": "Ctrl+Alt+R", "voice-translate": "Ctrl+Alt+T"}
+        self.events.put(("hotkeys", bindings, None))
+
+    def _windows_hotkey(self, action: str) -> None:
+        # The hotkey thread stays free to receive Stop while transcription runs.
+        if action == "dictation":
+            vt.send_ipc({"cmd": "toggle"}, timeout=3)
+        elif action == "reader":
+            vr.send_ipc({"cmd": "toggle"}, timeout=3)
+        elif action == "translation":
+            vr.send_ipc({"cmd": "translate"}, timeout=3)
 
     # -- event pump -------------------------------------------------------------------------
 
@@ -2030,6 +2062,8 @@ class StudioApp:
             self.dictation.update_hotkey_hint()
             self.reader_panel._update_placeholder()
             self.settings.update_hotkeys()
+        elif event == "shortcut_error":
+            messagebox.showwarning("Keyboard shortcut", str(data), parent=self.root)
 
     def _update_chip(self) -> None:
         if self.recorder.is_recording():

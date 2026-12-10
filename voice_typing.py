@@ -13,7 +13,7 @@ from __future__ import annotations
 import argparse
 import ast
 import base64
-import fcntl
+import desktop_runtime as desktop
 import importlib.util
 import json
 import os
@@ -42,6 +42,10 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 
 
 def resolve_config_dir() -> Path:
+    if desktop.WINDOWS:
+        directory = desktop.DATA / "config"
+        directory.mkdir(parents=True, exist_ok=True)
+        return directory
     candidates = [
         Path.home() / ".config" / "voice-typing",
         SCRIPT_DIR / ".voice-typing-config",
@@ -64,15 +68,15 @@ def resolve_config_dir() -> Path:
 
 CONFIG_DIR = resolve_config_dir()
 CONFIG_PATH = CONFIG_DIR / "config.json"
-STATE_DIR = Path("/tmp/voice_typing")
-SOCKET_PATH = "/tmp/voice_typing.sock"
-VOICE_READING_SOCKET_PATH = "/tmp/voice_reading.sock"
+STATE_DIR = desktop.STATE
+SOCKET_PATH = desktop.ipc_path("voice_typing.sock")
+VOICE_READING_SOCKET_PATH = desktop.ipc_path("voice_reading.sock")
 AUDIO_PATH = STATE_DIR / "recording.wav"
 CHUNK_DIR = STATE_DIR / "chunks"
 TRANSCRIPT_PREFIX = STATE_DIR / "transcript"
 ROUTE_LOG_PATH = STATE_DIR / "routing.log"
-SPAWN_LOCK_PATH = "/tmp/voice_typing_spawn.lock"
-TOGGLE_DEBOUNCE_PATH = "/tmp/voice_typing_toggle.debounce"
+SPAWN_LOCK_PATH = desktop.ipc_path("voice_typing_spawn.lock")
+TOGGLE_DEBOUNCE_PATH = desktop.ipc_path("voice_typing_toggle.debounce")
 TOGGLE_DEBOUNCE_SECONDS = 0.8
 MIN_HOTKEY_RECORDING_SECONDS_BEFORE_STOP = 1.5
 FOCUS_TRACKER_INTERVAL_SECONDS = 0.1
@@ -114,7 +118,7 @@ def speak_with_voice_reader(text: str, language: str) -> bool:
         {"cmd": "speak_text", "text": text, "language": language},
         ensure_ascii=False,
     ).encode("utf-8")
-    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    client = desktop.local_socket()
     client.settimeout(1.2)
     try:
         client.connect(VOICE_READING_SOCKET_PATH)
@@ -493,7 +497,7 @@ def analyze_audio_quality(path: Path) -> tuple[str, str]:
     once in C; negligible load). Returns (verdict, detail), empty on failure.
     Verdicts: good | quiet | very_quiet | clipping | silent."""
     try:
-        result = subprocess.run(
+        result = desktop.run_audio(
             ["sox", str(path), "-n", "stats"],
             capture_output=True,
             text=True,
@@ -1000,6 +1004,10 @@ def capture_focus_target() -> FocusTarget | None:
     VS Code. Apps that expose windows but not widgets (VS Code, other
     Electron apps) yield a target with window_key and accessible=None.
     """
+    if desktop.WINDOWS:
+        from windows_desktop import foreground_identity
+        identity = foreground_identity()
+        return FocusTarget(None, identity["title"], identity["pid"], identity["class"], str(identity["hwnd"])) if identity else None
     if pyatspi is None:
         return None
 
@@ -1378,6 +1386,9 @@ def copy_to_clipboard(text: str) -> bool:
 def _set_clipboard(text: str) -> str | None:
     """Publish text as the clipboard; returns the backend used ("x11" or
     "wayland") or None on failure."""
+    if desktop.WINDOWS:
+        from windows_desktop import write_clipboard
+        return "windows" if write_clipboard(text) else None
     if _copy_via_x11_clipboard(text):
         return "x11"
     ok, _ = _offer_clipboard_text(text, paste_once=False)
@@ -1434,6 +1445,9 @@ def _copy_via_x11_clipboard(text: str) -> bool:
 
 
 def read_clipboard_text() -> str | None:
+    if desktop.WINDOWS:
+        from windows_desktop import read_clipboard
+        return read_clipboard()
     if shutil.which("wl-paste") is None:
         return None
     try:
@@ -1589,6 +1603,12 @@ def _is_terminal_like_focus(target: FocusTarget | None) -> bool:
 
 
 def paste_current_focus_via_ydotool(target: FocusTarget | None = None, shortcut: str | None = None) -> bool:
+    if desktop.WINDOWS:
+        from windows_desktop import shortcut as windows_shortcut, foreground_identity
+        current = foreground_identity()
+        if target and target.window_key and (not current or str(current["hwnd"]) != target.window_key):
+            return False
+        return windows_shortcut("v")
     if shutil.which("ydotool") is None:
         return False
 
@@ -1615,6 +1635,8 @@ def paste_current_focus_via_ydotool(target: FocusTarget | None = None, shortcut:
 
 
 def type_text_via_ydotool(text: str) -> bool:
+    if desktop.WINDOWS:
+        return copy_to_clipboard(text) and paste_current_focus_via_ydotool()
     if not text:
         return False
     if shutil.which("ydotool") is None:
@@ -1712,7 +1734,7 @@ class SentenceSpeaker:
                 return path
         except Exception:
             pass
-        voices_root = Path(__file__).resolve().parent / "piper_voices"
+        voices_root = (desktop.ASSETS / "bundled" if desktop.WINDOWS else SCRIPT_DIR) / "piper_voices"
         if target_family:
             preferred = {
                 "en": "en_GB-cori-high",
@@ -1787,9 +1809,11 @@ class SentenceSpeaker:
                         ([cmd, str(wav_path)] for cmd in ("pw-play", "paplay", "aplay") if shutil.which(cmd)),
                         None,
                     )
+                    if desktop.WINDOWS:
+                        player_cmd = desktop.worker_command("play", wav_path)
                     if player_cmd is None:
                         continue
-                    self._player = subprocess.Popen(
+                    self._player = desktop.audio_process(
                         player_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
                     )
                     player = self._player
@@ -1845,7 +1869,7 @@ class RecorderController:
         self._assistant_awaiting_target = False
         self._assistant_pending_transcript = ""
 
-        if pyatspi is not None:
+        if desktop.WINDOWS or pyatspi is not None:
             threading.Thread(target=self._focus_tracker_loop, daemon=True).start()
 
     def is_recording(self) -> bool:
@@ -2115,7 +2139,7 @@ class RecorderController:
             if len(sources) == 1:
                 shutil.copy2(sources[0], dest)
             else:
-                result = subprocess.run(
+                result = desktop.run_audio(
                     ["sox"] + [str(p) for p in sources] + [str(dest)],
                     capture_output=True,
                     text=True,
@@ -2476,7 +2500,7 @@ class RecorderController:
             if AUDIO_PATH.exists():
                 AUDIO_PATH.unlink(missing_ok=True)
 
-            if shutil.which("sox") is None:
+            if not desktop.WINDOWS and shutil.which("sox") is None:
                 return False, "SoX is not installed or not in PATH"
 
             input_error = audio_input_preflight_error(self.config)
@@ -2518,8 +2542,8 @@ class RecorderController:
                     sox_cmd.extend(["trim", "0", str(max_seconds)])
 
                 try:
-                    self._process = subprocess.Popen(
-                        sox_cmd,
+                    self._process = desktop.record_process(
+                        sox_cmd, AUDIO_PATH, self.config, max_seconds,
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.PIPE,
                         text=True,
@@ -2827,8 +2851,8 @@ class RecorderController:
                     f"{duration:.3f}",
                 ]
                 try:
-                    process = subprocess.Popen(
-                        cmd,
+                    process = desktop.record_process(
+                        cmd, chunk_path, self.config, duration,
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.PIPE,
                         text=True,
@@ -3371,7 +3395,7 @@ class RecorderController:
         norm_path = STATE_DIR / f"ollama_norm_{audio_path.stem}.wav"
         if bool(self.config.get("ollama_normalize_audio", True)):
             try:
-                result = subprocess.run(
+                result = desktop.run_audio(
                     ["sox", str(audio_path), str(norm_path), "norm", "-3"],
                     capture_output=True,
                     text=True,
@@ -3458,7 +3482,7 @@ class RecorderController:
         while offset < duration:
             segment_path = segment_dir / f"segment_{index:03d}.wav"
             try:
-                result = subprocess.run(
+                result = desktop.run_audio(
                     ["sox", str(audio_path), str(segment_path), "trim", str(offset), str(segment_seconds)],
                     capture_output=True,
                     text=True,
@@ -3840,7 +3864,7 @@ class IpcServer(threading.Thread):
             if os.path.exists(SOCKET_PATH):
                 os.unlink(SOCKET_PATH)
 
-            server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            server = desktop.local_socket()
             server.bind(SOCKET_PATH)
             os.chmod(SOCKET_PATH, 0o600)
             self._bound_inode = os.stat(SOCKET_PATH).st_ino
@@ -4037,7 +4061,7 @@ def send_ipc_raw(
     request: dict[str, Any],
     timeout: float = 1.0,
 ) -> tuple[dict[str, Any] | None, Exception | None]:
-    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    client = desktop.local_socket()
     client.settimeout(timeout)
     try:
         client.connect(SOCKET_PATH)
@@ -4077,11 +4101,11 @@ def send_ipc_with_retries(
 
 def _acquire_spawn_lock(timeout_seconds: float = 1.5) -> Any | None:
     Path(SPAWN_LOCK_PATH).parent.mkdir(parents=True, exist_ok=True)
-    lock_file = open(SPAWN_LOCK_PATH, "w", encoding="utf-8")
+    lock_file = open(SPAWN_LOCK_PATH, "a+", encoding="utf-8")
     deadline = time.time() + timeout_seconds
     while True:
         try:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            desktop.lock_file(lock_file)
             return lock_file
         except BlockingIOError:
             if time.time() >= deadline:
@@ -4097,7 +4121,7 @@ def _release_spawn_lock(lock_file: Any | None) -> None:
     if lock_file is None:
         return
     try:
-        fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+        desktop.lock_file(lock_file, unlock=True)
     except Exception:
         pass
     try:
@@ -4132,9 +4156,9 @@ def _debounced_toggle_allowed(window_seconds: float = TOGGLE_DEBOUNCE_SECONDS) -
 
 
 def spawn_gui_with_optional_toggle(toggle_on_launch: bool, focus_hint: dict[str, Any] | None = None) -> None:
-    cmd = [sys.executable, str(Path(__file__).resolve()), "gui"]
+    cmd = desktop.gui_command()
     if toggle_on_launch:
-        cmd.append("--toggle-on-launch")
+        cmd.append("--dictate-on-launch")
     env = os.environ.copy()
     if focus_hint:
         try:
@@ -4552,7 +4576,7 @@ def cmd_doctor() -> int:
     checks = {
         "engine": engine,
         "audio_input_device": cfg.get("audio_input_device", "") or "default",
-        "sox": shutil.which("sox") is not None,
+        "sox": desktop.WINDOWS or shutil.which("sox") is not None,
         "wl-copy": shutil.which("wl-copy") is not None,
         "ydotool": shutil.which("ydotool") is not None,
         "whisper_cli": cfg.whisper_cli_path().exists(),

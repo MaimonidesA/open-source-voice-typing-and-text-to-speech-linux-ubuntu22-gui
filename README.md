@@ -1,4 +1,4 @@
-# Offline Voice Typing + Voice Reading (Ubuntu 22.04, Wayland)
+# Voice Studio — Offline Dictation and Reading
 
 Two cooperating apps, fully offline:
 
@@ -23,139 +23,36 @@ Design notes and the history of the Gemma/Ollama decisions live in [REMAKE_PLAN.
 | `tests/` | Offline tests: `python3 -m pytest tests` |
 | `config.example.json` | Reference for every voice-typing config key |
 | `systemd/` | User services for autostart (see below) |
-| `piper_runtime/piper/` | **Bundled** Piper TTS binary + libs — no install needed |
+| `piper_runtime/piper/` | Downloaded CPU Piper runtime; not tracked in Git |
 | `piper_voices/` | Piper voice models (`.onnx`) + the voice index used by the downloader |
 | `.voice-typing-config/` | Fallback config dir (only used if `~/.config` is not writable) |
 
 ## Installation
 
-### 1. System packages (apt)
+**Ubuntu 22.04/24.04 x64:** clone this branch, then run the setup wrapper:
 
 ```bash
-sudo apt update
-sudo apt install -y sox wl-clipboard xclip ydotool libnotify-bin python3-tk python3-pyatspi speech-dispatcher curl
+git clone --branch voice-studio https://github.com/MaimonidesA/open-source-voice-typing-and-text-to-speech-linux-ubuntu22-gui.git VoiceStudio
+cd VoiceStudio
+./install.sh --piper
 ```
 
-What each is for: `sox` (mic capture + audio analysis), `xclip` (sets the clipboard through Xwayland without taking focus; preferred for pasting), `wl-clipboard` (Wayland clipboard fallback), `ydotool` (key injection), `libnotify-bin` (desktop notifications), `python3-tk` (GUI), `python3-pyatspi` (insert-at-focus via accessibility), `speech-dispatcher` (fallback TTS engine for the reader).
+It installs dependencies, builds CPU Whisper, downloads a multilingual speech
+model and a neural reading voice, and adds the launcher. Log out and back in for
+keyboard input permissions, then open **Voice Studio**. Run with `--dry-run` to
+preview changes. Existing settings are preserved.
 
-No pip packages are required — both apps are Python stdlib + the apt packages above.
+**Windows 10/11 x64:** download `VoiceStudio-Setup-windows-x64.exe` from
+[Releases](https://github.com/MaimonidesA/open-source-voice-typing-and-text-to-speech-linux-ubuntu22-gui/releases).
+The native preview bundles Python, audio support, Whisper, Piper and default
+models. No Docker or separate Python installation is needed. Automated Windows
+checks cover startup and the speech engines; microphone and desktop integration
+still need real-machine validation.
 
-### 2. ydotoold daemon (required for auto-typing/pasting)
-
-`ydotool` needs its daemon running with access to `/dev/uinput`. On this machine it is built from source and installed at `/usr/local/bin/ydotoold` (the Ubuntu 22.04 apt package does not ship a daemon). From scratch:
-
-```bash
-sudo apt install -y cmake scdoc build-essential
-git clone https://github.com/ReimuNotMoe/ydotool ~/src/ydotool
-cd ~/src/ydotool && mkdir build && cd build && cmake .. && make && sudo make install
-```
-
-On this machine it runs as a **user** service (`/usr/lib/systemd/user/ydotoold.service`, installed by `make install`), with the socket at `$XDG_RUNTIME_DIR/.ydotool_socket` — the app auto-discovers it there or at `/tmp/.ydotool_socket`. Enable and verify with:
-
-```bash
-systemctl --user enable --now ydotoold.service
-ls "$XDG_RUNTIME_DIR/.ydotool_socket"
-```
-
-Your user also needs write access to `/dev/uinput` (udev rule or membership in the group that owns it) for the daemon to inject keys.
-
-### 3. whisper.cpp (default speech-to-text)
-
-Expected at `~/whisper.cpp`, models in `~/whisper.cpp/models` (paths configurable via `whisper_cli_path` / `models_dir`):
-
-```bash
-git clone https://github.com/ggml-org/whisper.cpp ~/whisper.cpp
-cd ~/whisper.cpp
-./models/download-ggml-model.sh small.en      # the model in use: ggml-small.en.bin
-./models/download-ggml-model.sh base.en       # optional, faster/lighter
-./models/download-ggml-model.sh small         # multilingual: Hebrew/French/Italian/etc.
-```
-
-**CUDA build (used on this machine, `whisper_cli_path: ~/whisper.cpp/build-cuda/bin/whisper-cli`)** — runs on the RTX GPU and falls back to CPU automatically if CUDA is unavailable. Existing configs that still point at the old default `~/whisper.cpp/build/bin/whisper-cli` are promoted to this CUDA binary on startup when it exists. Requires the CUDA toolkit (installed here at `/usr/local/cuda`); cap build parallelism — an unrestricted `-j` CUDA compile can OOM the machine:
-
-```bash
-cmake -B build-cuda -DGGML_CUDA=1 -DCMAKE_CUDA_COMPILER=/usr/local/cuda/bin/nvcc -DCMAKE_CUDA_ARCHITECTURES=89
-nice -n 10 cmake --build build-cuda -j4 --config Release
-```
-
-CPU-only build (fallback/reference): `cmake -B build && cmake --build build -j4 --config Release`. Note: the app's "Use GPU" checkbox (`no_gpu` config) only has an effect with a CUDA build — a CPU-only `whisper-cli` ignores it.
-
-### 4. Ollama + gemma4 (for the Gemma agent / Ask Gemma modes)
-
-```bash
-curl -fsSL https://ollama.com/install.sh | sh   # install or upgrade; safe to re-run
-ollama pull gemma4                              # = gemma4:e4b, the model in use
-```
-
-Notes:
-- Upgrading Ollama never requires changes to this app (it uses the stable HTTP API on `127.0.0.1:11434`), and downloaded models survive upgrades.
-- `ollama pull gemma4:12b` requires a newer Ollama than 0.21 (you get HTTP 412 otherwise) — upgrade first with the same install script.
-- VRAM guide for model choice: `gemma4:e4b-it-qat` is the safer full-GPU option on an 8 GB card; `gemma4:12b-it-qat` can run with partial CPU offload and benefits from a smaller context.
-
-The Voice Typing and Reader Settings panels expose **Ollama context tokens**
-(`num_ctx`). This controls how much context Ollama reserves and therefore how
-much VRAM is needed; it is separate from the output-token limit. For an 8 GB
-GPU, start at `2048`, then try `4096` if the model remains stable. Text and
-translation requests use Ollama's native chat API so this setting is applied to
-the model request.
-
-### 5. Piper TTS (bundled — nothing to install)
-
-The Piper binary ships in this repo (`piper_runtime/piper/piper`) together with two British voices. More voices are downloaded on demand into `piper_voices/` (see "Reader voices" below). This bundled Piper runtime uses CPU ONNX Runtime; GPU TTS would require installing or building a CUDA-enabled Piper/ONNX Runtime runtime and putting that `piper` binary on `PATH`.
-Verify the active runtime with `ldd "$(command -v piper || echo ./piper_runtime/piper/piper)" | grep -Ei 'cuda|onnxruntime'`; the bundled runtime has ONNX Runtime only, not CUDA providers.
-
-**Experimental GPU Piper runtime** — isolated from the bundled CPU runtime and from whisper.cpp:
-
-```bash
-./scripts/setup_piper_gpu_runtime.sh
-```
-
-This creates `~/piper-gpu/bin/piper`, a small Piper-compatible wrapper that uses `piper-tts` with `onnxruntime-gpu`. In the Voice Reading Settings panel, enable **Use GPU Piper runtime** and set the path to `~/piper-gpu/bin/piper`. Uncheck the box to roll back instantly to the bundled CPU Piper. Verify with `./voice_reading.py status` and `nvidia-smi` during a long read.
-
-### 6. Optional: gemma4 through HuggingFace transformers
-
-Only for the alternative `gemma4-transformers` engine (not recommended on this machine — see REMAKE_PLAN.md):
-
-```bash
-python3 -m pip install torch accelerate transformers soundfile
-```
-
-### 7. First run + health check
-
-```bash
-cd /home/yaronbayrobee/Voice_typing
-chmod +x voice_typing.py voice-toggle voice_reading.py voice-read voice-translate
-./voice_typing.py doctor     # checks sox, wl-copy, ydotool, whisper-cli, model, ollama
-./voice_typing.py gui
-```
-
-### 8. Autostart (systemd user services)
-
-`voice-typing-gui.service` starts Voice Studio, which hosts both dictation and reading (edit the path in the unit if the repo lives elsewhere):
-
-```bash
-cp systemd/voice-typing-gui.service ~/.config/systemd/user/
-systemctl --user daemon-reload
-systemctl --user enable --now voice-typing-gui.service
-scripts/install_desktop_entry.sh   # "Voice Studio" in Activities search
-```
-
-After editing the code, apply with: `systemctl --user restart voice-typing-gui.service`.
-
-### 9. GNOME hotkeys
-
-Settings → Keyboard → Custom Shortcuts:
-
-| Shortcut | Command |
-|----------|---------|
-| `Win+H` | `/home/yaronbayrobee/Voice_typing/voice-toggle` |
-| `Super+R` | `/home/yaronbayrobee/Voice_typing/voice-read` |
-| `Super+Shift+T` | `/home/yaronbayrobee/Voice_typing/voice-translate` |
-
-If Voice Studio is already running the hotkey toggles recording or reading, or starts translation; if not,
-the first press launches it and starts recording, reading, or translating. The
-Reader's translation pane has a **Cancel** button that closes the active Ollama
-stream. Starting a new translation also cancels the previous one.
+See **[INSTALL.md](INSTALL.md)** for all requirements, shortcuts, optional GPU/
+Ollama setup, Windows builds, troubleshooting, updates and removal. The Python UI
+and speech logic are shared; a small Windows adapter handles native audio,
+clipboard, shortcuts and process control.
 
 ## File and data paths
 
@@ -214,7 +111,7 @@ or click **Retry Last Audio** in the GUI. Whisper transcription timeouts scale w
 
 ## Model switching
 
-**Whisper models** — drop `ggml-*.bin` files into `~/whisper.cpp/models` (or run the download script in step 3), then pick it in Settings → Dictation → **Whisper model**, or:
+**Whisper models** — drop `ggml-*.bin` files into `~/whisper.cpp/models` (or run the upstream `models/download-ggml-model.sh`), then pick it in Settings → Dictation → **Whisper model**, or:
 
 ```bash
 ./voice_typing.py list-models
@@ -256,7 +153,7 @@ Whisper transcript so untranslated partials are never pasted.
 
 then pick the voice in the Reader tab's **Voice** list (Settings → Reader → **Refresh voices** if it is missing). Voices land in `piper_voices/`; the reader also scans `~/.local/share/piper[/voices]`, `~/.cache/piper`, `/usr/share/piper[-voices]`, `/opt/piper/voices`.
 
-The bundled Piper index includes French (`fr_FR`) and Italian (`it_IT`) voices as
+The downloaded Piper index includes French (`fr_FR`) and Italian (`it_IT`) voices as
 well as English. The downloader also adds the Hebrew `he_IL-phonikud-medium`
 voice, which downloads a Piper-compatible Hebrew checkpoint and its Phonikud
 phonemizer. Install the optional Python adapter first with

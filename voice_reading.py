@@ -29,11 +29,12 @@ import wave
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
+import desktop_runtime as desktop
 
 APP_NAME = "Voice Reading"
 SCRIPT_DIR = Path(__file__).resolve().parent
-STATE_DIR = Path("/tmp/voice_typing")
-SOCKET_PATH = "/tmp/voice_reading.sock"
+STATE_DIR = desktop.STATE
+SOCKET_PATH = desktop.ipc_path("voice_reading.sock")
 LOG_PATH = STATE_DIR / "reading.log"
 LOCAL_PIPER_CANDIDATES = [
     SCRIPT_DIR / "piper_runtime" / "piper" / "piper",
@@ -42,6 +43,10 @@ LOCAL_PIPER_CANDIDATES = [
 
 
 def resolve_config_dir() -> Path:
+    if desktop.WINDOWS:
+        directory = desktop.DATA / "config"
+        directory.mkdir(parents=True, exist_ok=True)
+        return directory
     candidates = [
         Path.home() / ".config" / "voice-typing",
         SCRIPT_DIR / ".voice-typing-config",
@@ -213,6 +218,9 @@ def _run_capture(cmd: list[str], timeout: float = 0.4) -> tuple[int, str, str]:
 
 
 def read_clipboard(primary: bool = False) -> str:
+    if desktop.WINDOWS:
+        from windows_desktop import read_clipboard as read_windows_clipboard
+        return "" if primary else read_windows_clipboard()
     if shutil.which("wl-paste") is None:
         return ""
     cmd = ["wl-paste", "--no-newline"]
@@ -225,6 +233,9 @@ def read_clipboard(primary: bool = False) -> str:
 
 
 def write_clipboard(text: str) -> bool:
+    if desktop.WINDOWS:
+        from windows_desktop import write_clipboard as write_windows_clipboard
+        return write_windows_clipboard(text)
     if shutil.which("wl-copy") is None:
         return False
     try:
@@ -269,6 +280,9 @@ def _ydotool_key(seq: list[str]) -> bool:
 
 
 def capture_selection_by_copy() -> str:
+    if desktop.WINDOWS:
+        from windows_desktop import selected_text
+        return selected_text()
     old_clip = read_clipboard(primary=False)
 
     # Ctrl+C, then Ctrl+Shift+C fallback for terminals.
@@ -703,6 +717,8 @@ def list_rhvoice_voices() -> list[str]:
 
 def list_piper_model_paths() -> list[str]:
     search_roots = [
+        desktop.ASSETS / "bundled" / "piper_voices",
+        desktop.DATA / "piper_voices" if desktop.WINDOWS else SCRIPT_DIR / "piper_voices",
         Path.home() / ".local" / "share" / "piper" / "voices",
         Path.home() / ".local" / "share" / "piper",
         Path.home() / ".cache" / "piper",
@@ -836,6 +852,9 @@ def list_output_devices() -> list[tuple[str, str]]:
     because Bluetooth and HDMI outputs appear and disappear while it runs.
     """
     devices: list[tuple[str, str]] = [("", "System default")]
+    if desktop.WINDOWS:
+        from windows_audio import devices as audio_devices
+        return devices + audio_devices("output")
     if shutil.which("pactl") is None:
         return devices
     rc, out, _ = _run_capture(["pactl", "list", "sinks"], timeout=2.0)
@@ -854,6 +873,8 @@ def list_output_devices() -> list[tuple[str, str]]:
 
 def audio_output_env(device: str) -> dict[str, str] | None:
     """Environment that pins a child process to one PulseAudio sink."""
+    if desktop.WINDOWS:
+        return None
     device = device.strip()
     if not device:
         return None
@@ -906,6 +927,8 @@ def route_speech_to_output_device(device: str, timeout: float = 2.0) -> None:
 
 
 def list_audio_player_commands(wav_path: str, device: str = "") -> list[list[str]]:
+    if desktop.WINDOWS:
+        return [desktop.worker_command("play", wav_path, device)]
     """Players to try in order; `device` is a sink name ("" = system default)."""
     device = device.strip()
     pw_cmd = ["pw-play"] + ([f"--target={device}"] if device else []) + [wav_path]
@@ -958,8 +981,8 @@ def choose_preferred_piper_model(model_paths: list[str]) -> str:
 
 
 PIPER_VOICES_BASE_URL = "https://huggingface.co/rhasspy/piper-voices/resolve/main"
-PIPER_VOICES_INDEX = SCRIPT_DIR / "piper_voices" / "index" / "voices.json"
-PIPER_DOWNLOAD_DIR = SCRIPT_DIR / "piper_voices"
+PIPER_VOICES_INDEX = (desktop.ASSETS / "bundled" if desktop.WINDOWS else SCRIPT_DIR) / "piper_voices" / "index" / "voices.json"
+PIPER_DOWNLOAD_DIR = (desktop.DATA if desktop.WINDOWS else SCRIPT_DIR) / "piper_voices"
 
 # Piper's upstream catalog still has no Hebrew voice.  This checkpoint is
 # published by the Phonikud project in Piper's ONNX + JSON format.  It takes
@@ -1902,7 +1925,7 @@ class ReaderController:
                 self._stop_speech_dispatcher()
                 self._terminate_process(player)
             else:
-                self._signal_process_group(player, signal.SIGSTOP)
+                self._pause_player(player, True)
         with self._lock:
             if self._session is session:
                 self._speaking = False
@@ -1918,7 +1941,7 @@ class ReaderController:
             player = session.player
             session.cond.notify_all()
         if player is not None and player.poll() is None:
-            self._signal_process_group(player, signal.SIGCONT)
+            self._pause_player(player, False)
         with self._lock:
             if self._session is session:
                 self._speaking = True
@@ -1926,14 +1949,11 @@ class ReaderController:
         self._emit_state(True, "reading")
         return True, "Resumed"
 
-    def _signal_process_group(self, proc: subprocess.Popen[str], sig: int) -> None:
+    def _pause_player(self, proc: subprocess.Popen[str], paused: bool) -> None:
         try:
-            os.killpg(os.getpgid(proc.pid), sig)
+            desktop.pause_process(proc, paused)
         except Exception:
-            try:
-                proc.send_signal(sig)
-            except Exception:
-                pass
+            pass
 
     def _stop_speech_dispatcher(self) -> None:
         try:
@@ -1951,7 +1971,7 @@ class ReaderController:
             session.cond.notify_all()
         if player is not None:
             # A frozen (paused) player only acts on SIGTERM once continued.
-            self._signal_process_group(player, signal.SIGCONT)
+            self._pause_player(player, False)
             self._terminate_process(player)
         if session.settings["engine"] == "spd-say":
             self._stop_speech_dispatcher()
@@ -2102,7 +2122,7 @@ class ReaderController:
         input_text: str | None = None,
     ) -> tuple[bool, str]:
         try:
-            proc = subprocess.Popen(
+            proc = desktop.audio_process(
                 cmd,
                 stdin=subprocess.PIPE if input_text is not None else None,
                 stdout=subprocess.DEVNULL,
@@ -2120,7 +2140,7 @@ class ReaderController:
             session.player = proc
             paused = session.paused
         if paused:
-            self._signal_process_group(proc, signal.SIGSTOP)
+            self._pause_player(proc, True)
         try:
             _, stderr_text = proc.communicate(input=input_text, timeout=None)
         except Exception as exc:
@@ -2342,7 +2362,7 @@ class IpcServer(threading.Thread):
         try:
             if os.path.exists(SOCKET_PATH):
                 os.unlink(SOCKET_PATH)
-            server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            server = desktop.local_socket()
             server.bind(SOCKET_PATH)
             os.chmod(SOCKET_PATH, 0o600)
             self._bound_inode = os.stat(SOCKET_PATH).st_ino
@@ -2441,7 +2461,7 @@ class IpcServer(threading.Thread):
 
 
 def send_ipc(request: dict[str, Any], timeout: float = 1.0) -> dict[str, Any] | None:
-    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    client = desktop.local_socket()
     client.settimeout(timeout)
     try:
         client.connect(SOCKET_PATH)
@@ -2470,7 +2490,7 @@ def send_ipc_with_retries(request: dict[str, Any], attempts: int = 2, timeout: f
 
 
 def spawn_gui(read_on_launch: bool, translate_on_launch: bool = False) -> None:
-    cmd = [sys.executable, str(Path(__file__).resolve()), "gui"]
+    cmd = desktop.gui_command()
     if read_on_launch:
         cmd.append("--read-on-launch")
     if translate_on_launch:
